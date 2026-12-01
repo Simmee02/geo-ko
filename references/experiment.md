@@ -3,9 +3,13 @@
 "준비도를 올리면 ChatGPT 노출도가 실제로 오르는가"를 확인하는 절차입니다.
 
 ## 1. 기준선
-1. `audit <url>` → `readiness-<날짜>.json`
-2. `queries <url>` → 사실 시트, 질문 세트(실험군/대조군) 확정
-3. `probe <domain> <날짜>-baseline`
+1. 질문 생성 전에 SKILL.md의 측정 설정을 선택받습니다. 신규 실험의 목적은 `experiment`이며 모드·반복·언어는 사용자가 선택합니다. `config.json`을 먼저 저장합니다.
+2. `audit <url>` → `readiness-<날짜>.json`
+3. `queries <url>` → 사실 시트와 설정된 개수의 질문 세트(실험군/대조군) 확정
+4. `probe <domain> <날짜>-baseline` → dry-run 실제 호출 수 확인 → 사용자 승인 → 실행
+
+기존 기준선이 있으면 목적을 포함해 원래 config.json을 유지합니다. `purpose=baseline`으로 시작한 결과를 비교에 활용할 때도 설정을 덮어쓰지 않고, 추가 재측정 비용을 따로 안내합니다. 그룹이 없는 기준선에서는 이중차분을 보고하지 않습니다.
+전후 비교의 전체 예상 요청은 질문 수 × 반복 × 선택 언어 수 × 2입니다. Quick 등 그룹당 질문이 5개 미만인 설정은 탐색적 결과로 해석하며, 질문 수를 몰래 늘리지 않습니다.
 
 ## 2. 수정안 만들기 (실험군 주제만)
 
@@ -28,13 +32,15 @@
 
 ## 4. 재측정과 비교
 1. `audit <url>` 다시 → 준비도 변화
-2. `probe <domain> <날짜>-after` — **기준선과 같은** 질문 파일, 모델, `--runs`, `--langs`
+2. `probe <domain> <날짜>-after` — **기준선과 같은** config.json과 질문 파일을 사용합니다. 모드·질문 수·반복·언어·목적·모델·검색 조건을 유지하고 설정을 다시 선택받지 않습니다. 새 출력 폴더에서 dry-run 후 실행 승인은 다시 받습니다. 조건을 바꿔야 하면 별도 측정 폴더에서 새 기준선을 시작합니다.
 3. 비교:
 
 ```bash
 python3 ${SKILL_DIR}/scripts/stats.py compare --before runs/<domain>/<기준선>/results.jsonl --after runs/<domain>/<재측정>/results.jsonl --lang ko --json-out runs/<domain>/compare-ko.json
 python3 ${SKILL_DIR}/scripts/stats.py compare ... --lang en --json-out runs/<domain>/compare-en.json
 ```
+
+위 비교는 선택한 언어에 대해서만 실행합니다. 한국어 또는 영어 하나만 선택했다면 언어 격차는 보고하지 않습니다. 실험군/대조군 중 하나가 없다면 이중차분 비교를 실행하지 않고 단순 전후 관찰임을 명시합니다.
 
 ## 5. 해석
 - **핵심 숫자는 이중차분**: (실험군 변화) − (대조군 변화). 대조군도 같이 올랐다면 콘텐츠 외 요인일 가능성이 큽니다.
