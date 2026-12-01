@@ -60,7 +60,7 @@ class Pipeline(unittest.TestCase):
             self.assertIn("language_gap", s)
             self.assertEqual(s["overall"]["n"], 80)
             run(S / "stats.py", "compare", "--before", t / "b.r.jsonl", "--after", t / "a.r.jsonl",
-                "--json-out", t / "c.json")
+                "--metric", "legacy-visibility", "--json-out", t / "c.json")
             c = json.loads((t / "c.json").read_text(encoding="utf-8"))
             self.assertGreater(c["diff_in_diff_visibility"], 0)
 
@@ -272,8 +272,8 @@ class Recommendation(unittest.TestCase):
                 (t / f"{phase}.old").write_text("\n".join(json.dumps({
                     k: v for k, v in row.items() if not k.startswith("recommendation_") and k != "body_mentioned"
                 }) for row in rows))
-            new = compare(SimpleNamespace(before=t / "b", after=t / "a", lang="ko"))
-            old = compare(SimpleNamespace(before=t / "b.old", after=t / "a.old", lang="ko"))
+            new = compare(SimpleNamespace(before=t / "b", after=t / "a", lang="ko", metric="legacy-visibility"))
+            old = compare(SimpleNamespace(before=t / "b.old", after=t / "a.old", lang="ko", metric="legacy-visibility"))
             self.assertEqual(new, old)
 
 

@@ -132,7 +132,8 @@ class Scoring(unittest.TestCase):
             self.assertIn("기존 가중 노출도", summary.stdout)
             self.assertEqual(json.loads(output.read_text())["overall"]["recommendation_score"], 0)
             comparison = subprocess.run([*command, "compare", "--before", str(results), "--after", str(results),
-                                         "--json-out", str(output)], capture_output=True, text=True, check=True)
+                                         "--metric", "legacy-visibility", "--json-out", str(output)],
+                                        capture_output=True, text=True, check=True)
             self.assertIn("새 명시적 추천 점수 비교가 아닙니다", comparison.stdout)
             self.assertEqual(json.loads(output.read_text())["score_version"], stats.LEGACY_SCORE_VERSION)
             results.write_text("")

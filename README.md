@@ -96,7 +96,7 @@ python3 scripts/stats.py compare --before runs/내사이트.kr/baseline/results.
 
 ### 브랜드 언급과 추천 구분
 
-기존 `mentioned/cited/rank`와 전후 비교 계산은 유지합니다. `rank`는 브랜드 첫 등장 순서이며 추천 순위가 아닙니다. 주 점수는 명시적 추천 비중으로 바꾸고, 기존 가중 노출도는 과거 호환용으로 구분해 보존합니다.
+기존 `mentioned/cited/rank`는 유지합니다. `rank`는 브랜드 첫 등장 순서이며 추천 순위가 아닙니다. 주 점수와 기본 전후 비교는 명시적 추천 비중을 사용하고, 기존 가중 노출도와 옛 비교는 과거 호환용으로 구분해 보존합니다.
 
 `extract.py`는 별도 `body_mentioned`, `recommendation_label`, 원문 근거 배열 `recommendation_evidence`, 판정 출처 `recommendation_source`, 확인 가능한 `recommendation_rank`를 출력합니다. 한국어/영어의 명확한 문장만 정규식으로 분류하고 애매한 문장은 `unknown`입니다.
 
@@ -175,7 +175,20 @@ runs/<도메인>/
 
 **기존 가중 노출도** = 언급률 40% + 인용률 30% + 등장 순위 15% + 설명 정확도 15%. `visibility` 필드는 이 과거 산식을 유지하지만 주 점수로 쓰지 않습니다. 정확도 라벨이 없을 때의 기존 재정규화도 유지합니다.
 
-현재 `stats.py compare`는 **기존 가중 노출도**를 비교하며 `legacy-visibility-v1`로 표시합니다. 새 추천 점수와 서로 다른 산식의 점수를 직접 비교하지 않습니다. 전후 비교 통계 개선은 별도 단계입니다. 추천 라벨이 없는 과거 데이터는 저장된 원문을 재추출하면 추가 API 호출 없이 새 점수를 계산할 수 있습니다.
+추천 라벨이 없는 과거 데이터는 저장된 원문을 재추출하면 추가 API 호출 없이 새 점수를 계산할 수 있습니다.
+
+### 전후 비교
+
+`stats.py compare`는 기본으로 **명시적 추천 점수**를 비교합니다. 전후에 같은 `(query_id, lang, run)`이 있는 응답만 사용하고, 점수 차이·95% 구간을 같은 공통 표본에서 계산합니다. 신뢰구간은 질문을 묶어 전후를 함께 재표집합니다. 따라서 모든 응답을 집계한 `summary`와 비교용 점수가 다를 수 있습니다.
+
+- 한쪽에만 있는 응답·오류 응답은 제외 현황과 키 목록을 남깁니다. 중복 키나 질문의 그룹 변경은 오류로 중단합니다.
+- 그룹별 전후 점수·커버리지·미판정 범위와 실험군−대조군 이중차분을 제공합니다. 공통 표본이 없거나 한쪽이 전부 미판정이면 변화는 `null`입니다. 대조군이 없으면 이중차분은 산출하지 않습니다.
+- 공통 질문 2개 미만은 구간 산출 불가, 2~4개는 탐색용 구간만 제공합니다. 미판정·누락·모델 정보 누락/변경/혼합이 있으면 증가·감소 판정을 보류합니다. 판정 보류 사유를 리포트에 함께 표시합니다.
+- 기본 `--lang ko`, 영어는 `--lang en`, 두 언어 합산은 `--lang all`입니다. 합산에서도 같은 질문의 번역본은 하나의 질문 묶음으로 처리합니다.
+
+결과에는 `score_version=explicit-recommendation-v1`, `comparison_version=paired-recommendation-v1`을 표시하고, 새 수치에는 `delta_recommendation_score`, `diff_in_diff_recommendation_score` 등의 이름을 사용합니다. 과거 출력 재현이 필요하면 같은 비교 명령에 **`--metric legacy-visibility`**를 추가하세요. 기존 필드·수치는 유지되지만 통계 보완은 기본 추천 비교에만 적용됩니다.
+
+이중차분도 인과효과를 보장하지 않습니다. 결과 파일 양쪽에 모두 빠진 요청이나 같은 id의 질문 문구 변경은 자동으로 알아내지 못합니다. 상세 기준은 [전후 실험 절차](references/experiment.md)를 참고하세요.
 
 자세한 기준: [`references/scoring.md`](references/scoring.md)
 
