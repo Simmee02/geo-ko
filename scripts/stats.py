@@ -2,9 +2,10 @@
 """
 stats.py — 추출 결과로 노출도 점수, 신뢰구간, 언어 격차, 전후 비교를 계산합니다.
 
-노출도 점수 (0~100) = 100 × (언급률 0.40 + 인용률 0.30 + 순위점수 0.15 + 정확도 0.15)
-  - 순위점수: 답변에 나온 브랜드 중 1번째면 1, k번째면 1/k, 언급 안 되면 0
-  - 정확도: accuracy.jsonl(선택)이 있을 때만. 없으면 나머지 가중치를 0.85로 나눠 정규화
+주 점수: 명시적 추천 점수 (0~100) = 100 × recommended 수 / 전체 유효 응답 수.
+  - unknown도 분모에 포함. 유효 응답이 없거나 전부 미판정이면 점수는 null.
+  - 인용, 등장 순위, 정확도는 주 점수에 합산하지 않고 별도로 보고.
+기존 visibility 가중 산식은 과거 결과 호환과 compare에만 유지합니다.
 신뢰구간: 같은 질문의 반복 답변은 서로 비슷하므로, 질문 단위로 다시 뽑는 부트스트랩(95%)을 씁니다.
 
 사용법:
@@ -26,9 +27,15 @@ import random
 import sys
 from collections import defaultdict
 
+# Keep this CLI standalone (also works with python -I, as the offline suite requires).
+RECOMMENDATION_LABELS = ("recommended", "neutral", "negative", "conditional", "mixed",
+                         "source_only", "absent", "unknown")
+
 WEIGHTS = {"mention": 0.40, "cite": 0.30, "rank": 0.15, "accuracy": 0.15}
 BOOT = 2000
 SEED = 20261201
+SCORE_VERSION = "explicit-recommendation-v1"
+LEGACY_SCORE_VERSION = "legacy-visibility-v1"
 
 
 def load(path: str) -> list[dict]:
@@ -56,6 +63,7 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 
 def metrics(rows: list[dict], use_acc: bool) -> dict:
+    """Legacy visibility only: retained for old consumers and unchanged compare statistics."""
     n = len(rows)
     if n == 0:
         return {"n": 0}
@@ -92,7 +100,7 @@ def boot_ci(rows: list[dict], use_acc: bool, key: str) -> tuple[float, float]:
     vals = []
     for _ in range(BOOT):
         sample = [r for qid in rnd.choices(ids, k=len(ids)) for r in groups[qid]]
-        m = metrics(sample, use_acc)
+        m = recommendation_metrics(sample) if key == "explicit_recommendation_rate" else metrics(sample, use_acc)
         vals.append(m.get(key, 0.0))
     vals.sort()
     return (vals[int(0.025 * BOOT)], vals[int(0.975 * BOOT) - 1])
@@ -100,6 +108,7 @@ def boot_ci(rows: list[dict], use_acc: bool, key: str) -> tuple[float, float]:
 
 def describe(rows: list[dict], use_acc: bool) -> dict:
     m = metrics(rows, use_acc)
+    m.update(describe_recommendation(rows))
     if m["n"] == 0:
         return m
     m["visibility_ci95"] = boot_ci(rows, use_acc, "visibility")
@@ -108,18 +117,56 @@ def describe(rows: list[dict], use_acc: bool) -> dict:
     return m
 
 
+def recommendation_metrics(rows: list[dict]) -> dict:
+    """Primary score counts explicit recommendations only; unknowns never shrink n."""
+    counts = dict.fromkeys(RECOMMENDATION_LABELS, 0)
+    for row in rows:
+        label = row.get("recommendation_label")
+        counts[label if isinstance(label, str) and label in counts else "unknown"] += 1
+    n = len(rows)
+    known = n - counts["unknown"]
+    rate = counts["recommended"] / n if n else None
+    status = ("no_responses" if not n else "unclassified" if not known
+              else "partial" if counts["unknown"] else "complete")
+    return {"recommendation_counts": counts,
+            "explicit_recommendation_rate": rate,
+            "recommendation_coverage": known / n if n else None,
+            "recommendation_score": 100 * rate if known else None,
+            "recommendation_score_status": status,
+            # This is an unknown-label sensitivity range, NOT a confidence interval.
+            "recommendation_score_unknown_range":
+                [100 * rate, 100 * ((counts["recommended"] + counts["unknown"]) / n)] if n else None}
+
+
+def describe_recommendation(rows: list[dict]) -> dict:
+    out = recommendation_metrics(rows)
+    out["recommendation_score_ci95"] = None
+    if out["recommendation_score"] is not None and len(by_query(rows)) >= 2:
+        # Reuse the existing question-cluster bootstrap, treating observed labels as fixed.
+        out["recommendation_score_ci95"] = tuple(100 * x for x in boot_ci(rows, False, "explicit_recommendation_rate"))
+    return out
+
+
 def summary(args) -> dict:
     rows = load(args.results)
     use_acc = attach_accuracy(rows, args.accuracy)
-    out: dict = {"overall": describe(rows, use_acc), "by_lang": {}, "by_group": {}, "by_query": {}}
+    out: dict = {"overall": describe(rows, use_acc), "by_lang": {}, "by_group": {},
+                 "by_group_overall": {}, "by_query": {},
+                 "scoring": {"primary_metric": "recommendation_score", "primary_version": SCORE_VERSION,
+                             "formula": "100 * recommended / n_valid_responses",
+                             "legacy_metric": "visibility", "legacy_version": LEGACY_SCORE_VERSION}}
     for lang in sorted({r["lang"] for r in rows}):
         out["by_lang"][lang] = describe([r for r in rows if r["lang"] == lang], use_acc)
     for grp in sorted({r["group"] for r in rows}):
         sub = [r for r in rows if r["group"] == grp]
+        out["by_group_overall"][grp] = {"n": len(sub), **describe_recommendation(sub)}
         out["by_group"][grp] = {lang: describe([r for r in sub if r["lang"] == lang], use_acc)
                                 for lang in sorted({r["lang"] for r in sub})}
     if "ko" in out["by_lang"] and "en" in out["by_lang"]:
+        ko_score = out["by_lang"]["ko"]["recommendation_score"]
+        en_score = out["by_lang"]["en"]["recommendation_score"]
         out["language_gap"] = {
+            "recommendation_score_en_minus_ko": en_score - ko_score if ko_score is not None and en_score is not None else None,
             "visibility_en_minus_ko": out["by_lang"]["en"]["visibility"] - out["by_lang"]["ko"]["visibility"],
             "mention_en_minus_ko": out["by_lang"]["en"]["mention_rate"] - out["by_lang"]["ko"]["mention_rate"],
         }
@@ -149,7 +196,7 @@ def compare(args) -> dict:
         return metrics(rows, False).get("mention_rate", 0.0) if rows else 0.0
 
     groups = sorted({r["group"] for r in before + after})
-    res: dict = {"lang": args.lang or "all", "by_group": {},
+    res: dict = {"lang": args.lang or "all", "by_group": {}, "score_version": LEGACY_SCORE_VERSION,
                  "note": "정확도 라벨은 기간마다 기준이 달라질 수 있어 비교에서는 제외합니다."}
     gb = {g: by_query([r for r in before if r["group"] == g]) for g in groups}
     ga = {g: by_query([r for r in after if r["group"] == g]) for g in groups}
@@ -209,21 +256,50 @@ def fmt(x, pct=False):
 
 
 def print_summary(s: dict) -> None:
-    print("| 범위 | n | 노출도 (95% CI) | 언급률 | 인용률 | 순위점수 |")
-    print("|---|---|---|---|---|---|")
     rows = [("전체", s["overall"])] + [(f"언어 {k}", v) for k, v in s["by_lang"].items()]
     for g, langs in s["by_group"].items():
         rows += [(f"{g} / {k}", v) for k, v in langs.items()]
+    recommendation_rows = rows + [(f"그룹 {g} 전체", m) for g, m in s["by_group_overall"].items()]
+    print(f"명시적 추천 점수 ({SCORE_VERSION}): 100 × recommended / 전체 유효 응답.")
+    print("미판정이 있으면 관측된 추천만 반영합니다. 미판정 범위는 신뢰구간이 아닙니다.")
+    print("| 범위 | n | 추천 점수 | 95% CI | 커버리지 | 미판정에 따른 범위 | 상태 |")
+    print("|---|---|---|---|---|---|---|")
+    statuses = {"no_responses": "응답 없음", "unclassified": "전부 미판정",
+                "partial": "일부 미판정", "complete": "전체 판정"}
+    def value(x, pct=False):
+        return "산출 불가" if x is None else fmt(x, pct)
+    for name, m in recommendation_rows:
+        print(f"| {name} | {m['n']} | {value(m['recommendation_score'])} | "
+              f"{value(m['recommendation_score_ci95'])} | {value(m['recommendation_coverage'], True)} | "
+              f"{value(m['recommendation_score_unknown_range'])} | {statuses[m['recommendation_score_status']]} |")
+    print("\n인용률·등장 순위·정확도는 별도 진단 지표이며 추천 점수에 합산하지 않습니다.")
+    print(f"기존 가중 노출도 ({LEGACY_SCORE_VERSION})는 과거 결과·compare 호환용입니다.")
+    print("| 범위 | n | 기존 가중 노출도 (95% CI) | 언급률 | 인용률 | 등장 순위점수 | 정확도 (평가 n) |")
+    print("|---|---|---|---|---|---|---|")
     for name, m in rows:
         if m.get("n"):
             print(f"| {name} | {m['n']} | {fmt(m['visibility'])} {fmt(m['visibility_ci95'])} | "
-                  f"{fmt(m['mention_rate'], True)} | {fmt(m['citation_rate'], True)} | {m['rank_score']:.2f} |")
+                  f"{fmt(m['mention_rate'], True)} | {fmt(m['citation_rate'], True)} | {m['rank_score']:.2f} | "
+                  f"{value(m.get('accuracy'), True)} ({m.get('accuracy_n', 0)}) |")
     if "language_gap" in s:
-        print(f"\n언어 격차(영어−한국어): 노출도 {fmt(s['language_gap']['visibility_en_minus_ko'])}점, "
+        print(f"\n언어 격차(영어−한국어): 추천 점수 {value(s['language_gap']['recommendation_score_en_minus_ko'])}, "
+              f"기존 가중 노출도 {fmt(s['language_gap']['visibility_en_minus_ko'])}점, "
               f"언급률 {fmt(s['language_gap']['mention_en_minus_ko'], True)}")
+    print("\n명시적 추천률 = recommended / 전체 유효 응답. 커버리지 = unknown 이외 / 전체 유효 응답.")
+    print("| 범위 | n | 명시적 추천률 | 커버리지 | 추천 | 조건부 | 혼합 | 중립 | 부정 | 출처만 | 미언급 | 미판정 |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for name, m in recommendation_rows:
+        if m.get("n"):
+            counts = m["recommendation_counts"]
+            values = " | ".join(str(counts[label]) for label in
+                                ("recommended", "conditional", "mixed", "neutral", "negative",
+                                 "source_only", "absent", "unknown"))
+            print(f"| {name} | {m['n']} | {fmt(m['explicit_recommendation_rate'], True)} | "
+                  f"{fmt(m['recommendation_coverage'], True)} | {values} |")
 
 
 def print_compare(c: dict) -> None:
+    print(f"비교 점수: 기존 가중 노출도 ({LEGACY_SCORE_VERSION}). 새 명시적 추천 점수 비교가 아닙니다.")
     print(f"언어: {c['lang']}")
     print("| 그룹 | 전 | 후 | 변화 (95% CI) |")
     print("|---|---|---|---|")

@@ -1,6 +1,6 @@
 # geo-ko
 
-**ChatGPT가 내 사이트를 추천하는지 점수로 보여주는 Claude 스킬**
+**ChatGPT의 명시적 추천 비중을 점수로, 언급·인용과 추천 맥락을 함께 보여주는 Claude 스킬**
 
 GEO(Generative Engine Optimization)는 AI 답변에 내 브랜드가 언급·인용되도록 콘텐츠를 다듬는 일입니다. 기존 오픈소스 GEO 도구는 대부분 두 가지 한계가 있습니다.
 
@@ -11,9 +11,10 @@ geo-ko는 이렇게 다르게 접근합니다.
 
 | | |
 |---|---|
-| **점수 두 개** | 준비도(내가 할 수 있는 것)와 노출도(AI visibility, ChatGPT가 실제로 하는 것)를 따로 잽니다 |
+| **준비도와 결과 분리** | 사이트 준비도와 실제 답변의 명시적 추천 점수·언급률·인용률을 따로 잽니다 |
 | **실제로 묻기** | 같은 질문을 반복해서 묻고, 답변 원문을 전부 저장합니다 |
 | **측정 범위 선택** | Quick·Standard·Research·Custom, 언어와 목적을 질문 생성 전에 선택해 호출 규모를 조절합니다 |
+| **언급과 추천 구분** | 본문 언급과 추천 맥락을 별도로 추출하고, 명확하지 않으면 미판정으로 남깁니다 |
 | **한국어 기준** | 한국어 정의 문장, 한국어 수치 표현, 한국 사용자 말투의 질문 |
 | **언어 격차** | 같은 질문을 한국어·영어로 물어 차이를 잽니다 |
 | **정직한 전후 비교** | 실험군/대조군 + 신뢰구간. 효과가 없으면 없다고 말합니다 |
@@ -93,6 +94,39 @@ python3 scripts/stats.py compare --before runs/내사이트.kr/baseline/results.
 
 질문 파일 형식은 [`examples/queries.example.json`](examples/queries.example.json)을 참고하세요. 이 파일은 질문 4개의 형식 예제입니다. 그대로 시험하려면 별도 폴더에서 Custom 질문 4개로 설정해야 하며, Standard는 질문 10개가 필요합니다. 기존 질문 파일만 있는 경우에도 먼저 설정을 선택하고 질문 수·언어를 맞춰야 합니다.
 
+### 브랜드 언급과 추천 구분
+
+기존 `mentioned/cited/rank`와 전후 비교 계산은 유지합니다. `rank`는 브랜드 첫 등장 순서이며 추천 순위가 아닙니다. 주 점수는 명시적 추천 비중으로 바꾸고, 기존 가중 노출도는 과거 호환용으로 구분해 보존합니다.
+
+`extract.py`는 별도 `body_mentioned`, `recommendation_label`, 원문 근거 배열 `recommendation_evidence`, 판정 출처 `recommendation_source`, 확인 가능한 `recommendation_rank`를 출력합니다. 한국어/영어의 명확한 문장만 정규식으로 분류하고 애매한 문장은 `unknown`입니다.
+
+| 라벨 | 뜻 |
+|---|---|
+| recommended | 명시적 추천 |
+| neutral | 중립적 소개 |
+| negative | 부정적 평가·비추천 |
+| conditional | 조건부 추천 |
+| mixed | 추천과 부정 평가 혼합 |
+| source_only | 출처 안내·자사 인용만 존재 |
+| absent | 미언급 |
+| unknown | 미판정 |
+
+**명시적 추천률 = recommended 수 / 전체 유효 응답 수**입니다. 조건부·혼합은 분자에 포함하지 않습니다. `stats.py summary`는 전체·언어·그룹별 추천률, 라벨별 수, 판정 커버리지(unknown 이외 비율)를 함께 출력합니다. 새 필드가 없는 과거 결과는 unknown으로 집계합니다. 빈 표본의 비율은 null입니다.
+
+필요하면 Claude가 저장된 원문 전체를 읽고 `query_id/lang/run/evidence/label`로 구성된 `recommendation_labels.jsonl`을 작성한 뒤 다음처럼 병합합니다. 파일 작성·근거 검증 기준은 [추천 맥락 검토](references/probe.md#추천-맥락-검토-선택-추가-api-호출-없음)를 참고하세요. 검증 실패 시 기존 출력은 보존됩니다.
+
+```bash
+python3 scripts/extract.py --queries runs/내사이트.kr/queries.json \
+    --raw runs/내사이트.kr/baseline/raw.jsonl \
+    --recommendation-labels runs/내사이트.kr/baseline/recommendation_labels.jsonl \
+    --out runs/내사이트.kr/baseline/results.jsonl
+python3 scripts/stats.py summary --results runs/내사이트.kr/baseline/results.jsonl
+```
+
+분류·라벨 병합·재집계는 **추가 OpenAI API 호출 없이** 실행합니다. 수동 판단의 원문 근거와 원래 자동 판정을 보존합니다. 정규식은 다른 브랜드 귀속, 복잡한 조건·인용·대명사 등을 놓칠 수 있고, 근거 검증은 의미의 정확성을 보장하지 않습니다. 상세 정의는 [점수 기준 3절](references/scoring.md#3-브랜드-언급과-추천-맥락-별도-진단-지표)을 참고하세요.
+
+오프라인 검증: 필요한 패키지가 설치된 Python에서 `python3 -m unittest discover -s tests -v`. 테스트는 저장된 HTML·모의 답변과 API 대역을 사용하며 실제 API를 호출하지 않습니다.
+
 ## 폴더 구조
 
 ```
@@ -126,6 +160,7 @@ runs/<도메인>/
     ├── raw.jsonl             #   ChatGPT 답변 원문 (수정하지 않음)
     ├── results.jsonl         #   추출 결과
     ├── accuracy.jsonl        #   설명 정확도 라벨 (선택)
+    ├── recommendation_labels.jsonl # 추천 맥락 검토 라벨 (선택)
     └── summary.json          #   노출도 요약
 ```
 
@@ -134,13 +169,20 @@ runs/<도메인>/
 **준비도 (100)**: 접근성 20 · 정체성 명확성 20 · 인용하기 좋은 근거 20 · 구조 15 · 비교 맥락 10 · 외부 신호 10 · 최신성 5.
 76점은 스크립트가 계산하고, 24점은 기준표에 따라 Claude가 근거와 함께 판단합니다.
 
-**노출도 (100)** = 언급률 40% + 인용률 30% + 순위 15% + 설명 정확도 15%. 신뢰구간과 함께 보고합니다.
+**명시적 추천 점수 (0~100)** = `100 × recommended 수 / 전체 유효 응답 수`. `stats.py summary`의 기본 점수이며 버전은 `explicit-recommendation-v1`입니다. 조건부·혼합·부정·출처만·미판정에는 추천 점수를 주지 않습니다. 인용·등장 순위·정확도는 별도 지표로 제시합니다.
+
+미판정도 분모에 포함하며 점수와 **판정 커버리지**를 함께 봅니다. 전부 미판정이거나 응답이 없으면 점수는 `null`(산출 불가)입니다. 예를 들어 10건 중 추천 2건, 부정 1건, 미판정 7건이면 20점·커버리지 30%입니다. 미판정 결과에 따른 범위는 20~90점이며, 이것은 신뢰구간이 아닙니다. 질문 단위 부트스트랩 95% 구간은 별도로 표시하고, 질문이 2개 미만이면 산출하지 않습니다.
+
+**기존 가중 노출도** = 언급률 40% + 인용률 30% + 등장 순위 15% + 설명 정확도 15%. `visibility` 필드는 이 과거 산식을 유지하지만 주 점수로 쓰지 않습니다. 정확도 라벨이 없을 때의 기존 재정규화도 유지합니다.
+
+현재 `stats.py compare`는 **기존 가중 노출도**를 비교하며 `legacy-visibility-v1`로 표시합니다. 새 추천 점수와 서로 다른 산식의 점수를 직접 비교하지 않습니다. 전후 비교 통계 개선은 별도 단계입니다. 추천 라벨이 없는 과거 데이터는 저장된 원문을 재추출하면 추가 API 호출 없이 새 점수를 계산할 수 있습니다.
 
 자세한 기준: [`references/scoring.md`](references/scoring.md)
 
 ## 한계
 
-- 가중치는 설계 선택이며 통제 실험으로 정한 값이 아닙니다. 이 스킬로 데이터를 모아 검증하는 것이 목표입니다.
+- 준비도와 기존 가중 노출도의 가중치는 설계 선택입니다. 기본 추천 점수도 전체 GEO 품질을 평가하는 검증된 척도는 아니며, 수집한 답변에서 확인된 추천 비중입니다.
+- 추천 점수는 분류 커버리지에 영향을 받습니다. 미판정이 많은 점수나 서로 다른 판정 범위의 점수를 확정적인 성과 차이로 해석하지 않습니다.
 - OpenAI API 답변은 ChatGPT 앱 답변과 다를 수 있습니다.
 - 전후 차이에는 모델 변경, 검색 인덱스 변화 등 다른 요인이 섞입니다. 대조군 비교로 일부만 걸러낼 수 있습니다.
 - 현재 측정 엔진은 ChatGPT 하나입니다.
