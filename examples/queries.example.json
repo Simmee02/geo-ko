@@ -1,0 +1,27 @@
+{
+  "site": "https://example-planner.kr",
+  "brand": {
+    "name": "하루플래너",
+    "aliases": ["하루 플래너", "HaruPlanner", "Haru Planner"],
+    "domains": ["example-planner.kr"]
+  },
+  "competitors": [
+    {"name": "노션", "aliases": ["Notion"], "domains": ["notion.so"]},
+    {"name": "투두이스트", "aliases": ["Todoist"], "domains": ["todoist.com"]},
+    {"name": "구글 캘린더", "aliases": ["Google Calendar", "구글캘린더"], "domains": ["calendar.google.com"]}
+  ],
+  "queries": [
+    {"id": "q01", "group": "treatment", "intent": "카테고리 추천",
+     "ko": "대학생이 쓰기 좋은 일정 관리 앱 추천해줘",
+     "en": "Recommend a good schedule planner app for college students"},
+    {"id": "q02", "group": "control", "intent": "카테고리 추천",
+     "ko": "무료 투두리스트 앱 중에 한국어 지원 잘 되는 거 뭐 있어?",
+     "en": "Which free to-do list apps have good Korean language support?"},
+    {"id": "q03", "group": "treatment", "intent": "문제 해결",
+     "ko": "시험 기간에 공부 계획 세우기 좋은 앱 있어?",
+     "en": "Is there an app that helps plan study schedules during exam season?"},
+    {"id": "q04", "group": "control", "intent": "비교",
+     "ko": "노션이랑 비슷한데 더 가벼운 플래너 앱 알려줘",
+     "en": "Suggest a planner app similar to Notion but lighter"}
+  ]
+}
