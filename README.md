@@ -94,6 +94,10 @@ python3 scripts/stats.py compare --before runs/내사이트.kr/baseline/results.
 
 질문 파일 형식은 [`examples/queries.example.json`](examples/queries.example.json)을 참고하세요. 이 파일은 질문 4개의 형식 예제입니다. 그대로 시험하려면 별도 폴더에서 Custom 질문 4개로 설정해야 하며, Standard는 질문 10개가 필요합니다. 기존 질문 파일만 있는 경우에도 먼저 설정을 선택하고 질문 수·언어를 맞춰야 합니다.
 
+준비도 측정은 브라우저 JavaScript를 실행하지 않는 원본 HTML 정적 분석입니다. 원본 본문에 텍스트가 부족해도 CSR 가능성과 실제 콘텐츠 부재를 구분하지 못하므로, 결과 JSON의 `page.static_content_diagnostic`을 확인하세요. HTTP 오류 페이지는 본문을 채점하지 않고 `measurement_status: "http_error"` 및 `score_status: "not_scored"`로 기록합니다. 페이지 요청 실패는 `measurement_status: "failed"`로 저장하고 종료 코드 2를 반환합니다.
+
+`crawlers.robots_status`는 `available`, `missing`(HTTP 404/410), `unavailable`(네트워크 오류·타임아웃·403·5xx 등), `html_response`(HTTP 200의 HTML/SPA 응답), `not_provided`(오프라인 분석에서 파일 미제공)를 구분합니다. 파일 부재만 규칙이 없는 상태로 처리하고, 확인 불가·HTML 응답·오프라인 미제공은 크롤러 허용 점수를 주지 않습니다. 판정 근거와 RFC 설명은 [준비도 점수 기준](references/scoring.md#판정-범위와-실패-처리)을 참고하세요. HTTP 200 및 noindex 지시어 미발견은 실제 검색 색인 여부를 보증하지 않으며, meta robots와 `X-Robots-Tag`의 noindex를 확인합니다.
+
 ### 브랜드 언급과 추천 구분
 
 기존 `mentioned/cited/rank`는 유지합니다. `rank`는 브랜드 첫 등장 순서이며 추천 순위가 아닙니다. 주 점수와 기본 전후 비교는 명시적 추천 비중을 사용하고, 기존 가중 노출도와 옛 비교는 과거 호환용으로 구분해 보존합니다.

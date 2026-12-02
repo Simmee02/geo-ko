@@ -25,7 +25,9 @@ class MeasurementConfig(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         # 모든 테스트에서 실제 API 통신을 차단한다.
-        self.network = patch.object(probe, "call_once", return_value={"output": [], "model": "test-model"})
+        self.network = patch.object(probe, "call_once", return_value={
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "답변입니다."}]}],
+            "status": "completed", "model": "test-model", "usage": {"input_tokens": 12, "output_tokens": 4}})
         self.call = self.network.start()
         self.addCleanup(self.network.stop)
 
@@ -228,6 +230,37 @@ class MeasurementConfig(unittest.TestCase):
         self.assertNotEqual(self.measure("--yes", out=after)[0], 0)
         self.assertEqual(self.call.call_count, 1)
         self.assertFalse(after.exists())
+
+    def test_usage_and_response_are_saved_without_more_calls(self):
+        self.configure("--mode", "custom", "--question-count", "1", "--runs", "1", "--langs", "ko")
+        self.write_queries(1, ("ko",))
+        self.assertEqual(self.measure("--yes", "--max-attempts", "1")[0], 0)
+        row = json.loads(self.raw.read_text())
+        attempt = json.loads(self.raw.with_name("attempts.jsonl").read_text())
+        self.assertEqual(row["usage"]["input_tokens"], 12)
+        self.assertEqual(row["response"], attempt["response"])
+        self.assertEqual(self.call.call_count, 1)
+
+    def test_empty_or_incomplete_responses_are_failed_and_preserved(self):
+        self.configure("--mode", "custom", "--question-count", "1", "--runs", "1", "--langs", "ko")
+        self.write_queries(1, ("ko",))
+        for status, output in (("completed", []), ("incomplete", [{"type": "message", "content": [{"type": "output_text", "text": "partial"}]}])):
+            with self.subTest(status=status):
+                self.call.return_value = {"status": status, "output": output}
+                self.measure("--yes", "--max-attempts", "1")
+                self.assertTrue(json.loads(self.raw.read_text().splitlines()[-1])["error"])
+                self.assertIn("남은 호출 1회", self.measure("--dry-run")[2])
+        self.assertEqual(self.call.call_count, 2)
+        self.assertEqual(len(self.raw.with_name("attempts.jsonl").read_text().splitlines()), 2)
+
+    def test_attempt_limit_and_secret_redaction(self):
+        self.configure("--mode", "custom", "--question-count", "1", "--runs", "1", "--langs", "ko")
+        self.write_queries(1, ("ko",))
+        self.call.side_effect = RuntimeError("failed test-key")
+        self.measure("--yes", "--max-attempts", "1")
+        self.assertEqual(self.call.call_count, 1)
+        self.assertNotIn("test-key", self.raw.read_text())
+        self.assertNotIn("test-key", self.raw.with_name("attempts.jsonl").read_text())
 
 
 if __name__ == "__main__":

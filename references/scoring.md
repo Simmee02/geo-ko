@@ -5,6 +5,28 @@
 `readiness_ko.py`가 76점을 결정적으로 채점하고, 나머지 24점은 아래 기준표로 Claude가 판단합니다.
 판단 항목은 반드시 **근거 문장(페이지에서 인용)** 과 함께 기록하세요.
 
+### 판정 범위와 실패 처리
+
+준비도 측정은 브라우저에서 JavaScript를 실행하지 않는 **원본 HTML 정적 분석**입니다. 76점 자동 배점과 24점 정성 판단의 비율·기준은 유지합니다.
+
+- 평균 문장 길이는 분석 가능한 문장이 1개 이상일 때만 기존 기준(20~80자 4점, 그 밖의 길이 2점)을 적용합니다. 문장이 없으면 0점입니다.
+- 원본 HTML에서 본문 텍스트가 200자 미만이면 JavaScript 없이 확인 가능한 콘텐츠가 부족하다는 진단을 냅니다. CSR일 가능성은 제시하지만 실제 콘텐츠 부재라고 단정하지 않습니다. 렌더링된 화면의 내용은 이번 측정 범위에 포함되지 않습니다.
+- HTML 본문이 비어 있어도 title/description 또는 JSON-LD 같은 명시적 메타데이터는 별도 신호로 점수에 반영될 수 있습니다. 본문에 실제로 노출되는 콘텐츠의 증거로 해석하지 마세요.
+- 페이지 요청이 HTTP 200이 아니면 응답 본문을 분석하거나 점수화하지 않습니다. 결과 JSON에는 `measurement_status: "http_error"`, `score_status: "not_scored"`, `page: null`, `summary.deterministic_points: null`을 기록합니다. 페이지 요청 자체가 실패하면 `measurement_status: "failed"`로 구분하며, `--out`에도 이 결과를 저장한 뒤 종료 코드 2를 반환합니다. 이는 0점과 다른 측정 실패입니다.
+- HTTP 200이고 noindex 지시어가 발견되지 않은 경우의 기존 4점은 색인 가능성의 일부 신호일 뿐, 실제 검색엔진 색인 여부를 확인한 것이 아닙니다. meta robots 및 응답 헤더 `X-Robots-Tag`의 noindex를 확인합니다. 색인 범위·canonical·중복 콘텐츠·검색엔진별 정책 등은 별도 검증 대상입니다.
+
+`crawlers.robots_status`는 다음 값으로 조회 결과를 구분합니다.
+
+| 상태 | 판정 | 크롤러 점수 처리 |
+|---|---|---|
+| `available` | HTTP 200의 일반 robots.txt 또는 오프라인으로 제공된 robots.txt를 분석 | 각 크롤러 규칙에 따라 허용/차단 |
+| `missing` | 온라인 조회가 HTTP 404 또는 410 반환 | 파일에 차단 규칙이 없는 상태로 처리. robots.txt 부재는 접근 허용을 지시하는 규칙이 없다는 뜻이며, [RFC 9309 §2.3.1.3](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.3.1.3)은 4xx 응답에서 크롤러가 리소스에 접근할 수 있다고 규정합니다. 이는 실제 크롤러 동작의 보증이 아닙니다. |
+| `unavailable` | 네트워크 오류·타임아웃·403·기타 비정상 응답(5xx 포함) | 허용/차단을 알 수 없으므로 허용 점수를 주지 않음 |
+| `html_response` | HTTP 200이지만 `text/html` 또는 HTML 본문이 반환됨 | robots 규칙으로 해석하지 않고 허용 점수를 주지 않음. SPA 앱 셸이 robots.txt 경로에서 반환되는 경우 포함 |
+| `not_provided` | `--html-file` 오프라인 분석에서 `--robots-file`을 제공하지 않음 | 온라인에서 robots.txt가 없다는 증거가 아니므로 허용 점수를 주지 않음 |
+
+403·5xx·네트워크 오류는 파일 부재로 바꾸지 않습니다. 특히 RFC 9309에서 4xx 응답은 접근을 허용할 수 있고 5xx/네트워크 오류는 크롤러가 접근을 제한하도록 규정하지만, 이 검사기는 조회할 수 없었던 robots 규칙을 임의로 허용 판정하지 않는 보수적 채점 정책을 사용합니다. `robots_found`는 새 `robots_status`의 대체물이 아니며, 상세 판정에는 `robots_status`, 각 `bots.*.allowed`(허용/차단/`null`)를 사용하세요.
+
 | 영역 | 배점 | 스크립트 | 판단 |
 |---|---|---|---|
 | 접근성 | 20 | ChatGPT 크롤러(OAI-SearchBot, ChatGPT-User) 허용 8, HTTP 200·noindex 없음 4, JS 없이 본문 800자 이상 5, robots.txt Sitemap 3 | – |

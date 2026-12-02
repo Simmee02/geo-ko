@@ -206,6 +206,8 @@ def main() -> None:
     ap.add_argument("--tool", help="웹 검색 도구 타입 이름 (최초 기본값 web_search)")
     ap.add_argument("--location", help="웹 검색 위치 힌트 국가 코드 (최초 KR, 빈 값이면 미지정)")
     ap.add_argument("--sleep", type=float, default=1.0, help="호출 사이 대기(초)")
+    ap.add_argument("--max-attempts", type=positive_int, default=3,
+                    help="요청당 최대 시도 수. 1이면 자동 재시도 없음 (기본 3)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--yes", action="store_true", help="dry-run 결과를 본 사용자가 승인한 경우에만 사용")
     args = ap.parse_args()
@@ -255,6 +257,7 @@ def main() -> None:
     print(f"{config['mode']}: 질문 {config['question_count']}개 × {args.runs}회 × {len(langs)}개 언어; "
           f"측정 1회 {len(jobs)}회, 목적 전체 예상 {len(jobs) * phases}회 ({phases}회 측정)", file=sys.stderr)
     print("실패 재시도 및 추가 검색 비용은 제외됩니다. 비용은 모델·토큰·검색 사용량에 따라 달라집니다.", file=sys.stderr)
+    print(f"요청당 최대 {args.max_attempts}회 시도; 이번 실행 최대 HTTP 요청 {len(todo) * args.max_attempts}회", file=sys.stderr)
     print("반복 수는 독립적인 질문 수를 늘리지 않습니다. 작은 표본의 신뢰구간과 언어·의도별 분석은 제한됩니다.", file=sys.stderr)
     if args.dry_run:
         return
@@ -293,20 +296,36 @@ def main() -> None:
                                        ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     errors = 0
-    with open(args.out, "a", encoding="utf-8") as out:
+    with open(args.out, "a", encoding="utf-8") as out, \
+            open(Path(args.out).with_name("attempts.jsonl"), "a", encoding="utf-8") as attempts:
         for i, (qid, lang, question, run) in enumerate(todo, 1):
             rec = {"query_id": qid, "lang": lang, "run": run, "question": question,
                    "model": args.model, "ts": datetime.now(timezone.utc).isoformat()}
-            for attempt in range(3):
+            for attempt in range(args.max_attempts):
+                audit = {"query_id": qid, "lang": lang, "run": run, "attempt": attempt + 1,
+                         "ts": datetime.now(timezone.utc).isoformat()}
                 try:
                     data = call_once(api_key, args.model, args.tool, question, args.location or None)
+                    audit["response"] = data
                     text, cites, searched = parse_response(data)
+                    if data.get("status") not in (None, "completed") or not text:
+                        raise RuntimeError(f"Unusable response: status={data.get('status')}, empty_text={not bool(text)}")
                     rec.update({"text": text, "citations": cites, "web_searched": searched,
-                                "model_reported": data.get("model"), "error": None})
+                                "model_reported": data.get("model"), "error": None,
+                                "response_id": data.get("id"), "response_status": data.get("status"),
+                                "usage": data.get("usage"), "response": data,
+                                "attempt_count": attempt + 1})
+                    audit["error"] = None
                     break
                 except Exception as e:  # noqa: BLE001
-                    rec["error"] = str(e)
-                    time.sleep(2 ** attempt * 2)
+                    rec["error"] = str(e).replace(api_key, "[REDACTED]")
+                    rec["attempt_count"] = attempt + 1
+                    audit["error"] = rec["error"]
+                    if attempt + 1 < args.max_attempts:
+                        time.sleep(2 ** attempt * 2)
+                finally:
+                    attempts.write(json.dumps(audit, ensure_ascii=False) + "\n")
+                    attempts.flush()
             if rec.get("error"):
                 errors += 1
             out.write(json.dumps(rec, ensure_ascii=False) + "\n")

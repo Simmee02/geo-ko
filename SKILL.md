@@ -73,10 +73,12 @@ runs/<domain>/
 
 | 스크립트 | 역할 | 결정적? |
 |---|---|---|
-| `readiness_ko.py <url> --out ...` | 크롤러 허용, JS 없는 본문, 정의 문장, 수치, 구조, 최신성 | 예 |
+| `readiness_ko.py <url> --out ...` | 원본 HTML 정적 분석, robots.txt 조회 상태, 정의 문장, 수치, 구조, 최신성 | 예 |
 | `probe_chatgpt.py --queries ... --out .../raw.jsonl` | OpenAI Responses API + 웹 검색, 원문·인용 URL 저장 | 아니오 (AI 답변) |
 | `extract.py --queries ... --raw ... --out ... [--recommendation-labels ...]` | 기존 언급·인용·순위 + 별도 본문 언급·추천 맥락·명시적 추천 순위 추출 | 예 (같은 원문·선택 라벨) |
 | `stats.py summary / compare` | 추천 점수·언어 격차, 공통 응답의 전후 변화·이중차분, 별도 과거 호환 모드 | 예 (고정 시드) |
+
+준비도 측정은 브라우저 JavaScript를 실행하지 않습니다. 원본 본문 텍스트가 부족할 때 CSR 가능성을 알리되 실제 콘텐츠 부재로 단정하지 않습니다. 페이지 요청 실패 또는 HTTP 오류 응답은 결과 JSON의 `measurement_status`와 `score_status`로 낮은 점수와 구분하며, 오류 응답 본문은 채점하지 않습니다. `robots.txt`의 `robots_status`는 정상 조회, 404/410 부재, 조회 불가, HTTP 200 HTML 응답, 오프라인 미제공을 구분합니다. 확인 불가 상태에는 허용 점수를 주지 않습니다. HTTP 200 및 noindex 미발견은 실제 색인 여부의 확인이 아닙니다. 상세 판정 기준은 [scoring.md](references/scoring.md)의 "판정 범위와 실패 처리"를 따릅니다. 자동 76점과 정성 판단 24점의 배점 구조는 유지합니다.
 
 ## 원칙
 
