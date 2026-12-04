@@ -56,13 +56,13 @@ COMPARISON_PATTERNS = re.compile(r"(대비|비교|차이|다른\s?점|다른가�
 FAQ_PATTERNS = re.compile(r"(자주\s?묻는\s?질문|FAQ|Q\s?&\s?A|질문과\s?답변)", re.IGNORECASE)
 
 
-def fetch(url: str, timeout: int = 20) -> tuple[int | None, str]:
+def fetch(url: str, timeout: int = 20) -> tuple[int | None, str, dict[str, str]]:
     try:
         r = requests.get(url, headers={"User-Agent": UA}, timeout=timeout)
         r.encoding = r.apparent_encoding or r.encoding
-        return r.status_code, r.text
+        return r.status_code, r.text, dict(r.headers)
     except requests.RequestException as e:
-        return None, f"__ERROR__ {e}"
+        return None, f"__ERROR__ {e}", {}
 
 
 def split_sentences_ko(text: str) -> list[str]:
@@ -70,26 +70,81 @@ def split_sentences_ko(text: str) -> list[str]:
     return [p.strip() for p in parts if p and len(p.strip()) >= 5]
 
 
-def check_crawlers(robots_txt: str | None, page_url: str) -> dict:
-    if robots_txt is None:
-        return {
-            "robots_found": False,
-            "bots": {name: {"allowed": True, **meta} for name, meta in CRAWLERS.items()},
-            "sitemap_in_robots": False,
+def _looks_like_html(body: str, content_type: str | None) -> bool:
+    if content_type and "html" in content_type.lower():
+        return True
+    sample = body.lstrip("\ufeff \t\r\n")[:1000]
+    return bool(re.match(
+        r"(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)",
+        sample,
+        re.IGNORECASE,
+    ))
+
+
+def _has_noindex_directive(value: str) -> bool:
+    return bool(re.search(
+        r"(?:^|[\s,;])(?:noindex|none)(?:$|[\s,;])",
+        value,
+        re.IGNORECASE,
+    ))
+
+
+def check_crawlers(
+    robots_txt: str | None,
+    page_url: str,
+    *,
+    http_status: int | None = None,
+    content_type: str | None = None,
+    error: str | None = None,
+    source: str = "online",
+) -> dict:
+    if source == "offline":
+        robots_status = (
+            "not_provided" if robots_txt is None else
+            "html_response" if _looks_like_html(robots_txt, content_type) else
+            "available"
+        )
+    elif http_status in (404, 410):
+        robots_status = "missing"
+    elif http_status == 200 and _looks_like_html(robots_txt or "", content_type):
+        robots_status = "html_response"
+    elif http_status == 200:
+        robots_status = "available"
+    else:
+        robots_status = "unavailable"
+
+    if robots_status == "available":
+        rp = RobotFileParser()
+        rp.parse((robots_txt or "").splitlines())
+        bots = {
+            name: {"allowed": rp.can_fetch(name, page_url), **meta}
+            for name, meta in CRAWLERS.items()
         }
-    rp = RobotFileParser()
-    rp.parse(robots_txt.splitlines())
-    bots = {}
-    for name, meta in CRAWLERS.items():
-        bots[name] = {"allowed": rp.can_fetch(name, page_url), **meta}
+    elif robots_status == "missing":
+        # RFC 9309 permits crawlers to access resources when robots.txt is unavailable.
+        bots = {
+            name: {"allowed": True, **meta} for name, meta in CRAWLERS.items()
+        }
+    else:
+        bots = {
+            name: {"allowed": None, **meta} for name, meta in CRAWLERS.items()
+        }
+
     return {
-        "robots_found": True,
+        "robots_status": robots_status,
+        "robots_source": source,
+        "robots_http_status": http_status,
+        "robots_error": error,
+        "robots_found": robots_status == "available",
         "bots": bots,
-        "sitemap_in_robots": bool(re.search(r"(?im)^\s*sitemap\s*:", robots_txt)),
+        "sitemap_in_robots": (
+            robots_status == "available"
+            and bool(re.search(r"(?im)^\s*sitemap\s*:", robots_txt or ""))
+        ),
     }
 
 
-def analyse_html(html: str) -> dict:
+def analyse_html(html: str, response_headers: dict[str, str] | None = None) -> dict:
     soup = BeautifulSoup(html, "lxml") if _has_lxml() else BeautifulSoup(html, "html.parser")
 
     jsonld_types: list[str] = []
@@ -112,8 +167,19 @@ def analyse_html(html: str) -> dict:
     description = (desc_tag.get("content") or "").strip() if desc_tag else ""
     canonical = soup.find("link", attrs={"rel": "canonical"})
     og_title = soup.find("meta", attrs={"property": "og:title"})
-    robots_meta = soup.find("meta", attrs={"name": "robots"})
-    noindex = bool(robots_meta and "noindex" in (robots_meta.get("content") or "").lower())
+    noindex_sources = []
+    for tag in soup.find_all("meta", attrs={"name": True}):
+        name = str(tag.get("name", "")).lower()
+        content = str(tag.get("content") or "")
+        if ("robots" in name or name in {"googlebot", "bingbot"}) and _has_noindex_directive(content):
+            noindex_sources.append("meta")
+
+    x_robots_tag = ""
+    for name, value in (response_headers or {}).items():
+        if name.lower() == "x-robots-tag":
+            x_robots_tag = ", ".join(value) if isinstance(value, list) else str(value)
+            if _has_noindex_directive(x_robots_tag):
+                noindex_sources.append("x_robots_tag")
 
     times = [t.get("datetime") for t in soup.find_all("time") if t.get("datetime")]
 
@@ -143,12 +209,16 @@ def analyse_html(html: str) -> dict:
         "meta_description": description,
         "has_canonical": bool(canonical),
         "has_og": bool(og_title),
-        "noindex": noindex,
+        "noindex": bool(noindex_sources),
+        "noindex_sources": sorted(set(noindex_sources)),
+        "x_robots_tag": x_robots_tag,
+        "indexing_directive": "noindex" if noindex_sources else "not_observed",
+        "index_inclusion_verified": False,
         "jsonld_types": sorted({t for t in jsonld_types if t}),
         "text_chars": len(text),
         "hangul_ratio": round(hangul_ratio, 3),
         "sentence_count": len(sentences),
-        "avg_sentence_chars": round(sum(map(len, sentences)) / max(1, len(sentences)), 1),
+        "avg_sentence_chars": round(sum(map(len, sentences)) / len(sentences), 1) if sentences else 0,
         "h1_count": sum(1 for n, _ in headings if n == "h1"),
         "headings": headings[:40],
         "question_headings": [h for _, h in headings if QUESTION_HEADING.search(h)],
@@ -163,6 +233,13 @@ def analyse_html(html: str) -> dict:
         "time_tags": times[:5],
         "latest_year_mentioned": years[0] if years else None,
         "first_screen_text": first_screen,
+        "csr_possible": len(text) < 200,
+        "static_content_diagnostic": (
+            "JavaScript 실행 없이 확인 가능한 콘텐츠가 부족합니다. "
+            "CSR 가능성은 있지만 원본 HTML만으로 실제 콘텐츠 부재와 구분할 수 없습니다."
+            if len(text) < 200 else
+            "원본 HTML에서 JavaScript 실행 없이 확인 가능한 본문 텍스트를 확인했습니다."
+        ),
     }
 
 
@@ -174,24 +251,45 @@ def _has_lxml() -> bool:
         return False
 
 
-def score(crawl: dict, page: dict, status: int | None) -> dict:
+def score(crawl: dict, page: dict | None, status: int | None) -> dict:
     """결정적으로 매길 수 있는 부분만 점수화. 각 항목에 근거(evidence)를 남긴다."""
+    if status != 200 or page is None:
+        return {"items": [], "judgment": [], "score_status": "not_scored"}
+
     items = []
 
     def add(cat, key, got, max_pts, evidence):
         items.append({"category": cat, "check": key, "points": got, "max": max_pts, "evidence": evidence})
 
     # 1. 접근성 (20)
-    crit_blocked = [b for b, v in crawl["bots"].items() if v["critical"] and not v["allowed"]]
-    add("access", "chatgpt_crawlers_allowed", 8 if not crit_blocked else 0, 8,
-        "막힌 핵심 크롤러: " + (", ".join(crit_blocked) if crit_blocked else "없음"))
+    crit_blocked = [
+        b for b, v in crawl["bots"].items()
+        if v["critical"] and v["allowed"] is False
+    ]
+    crit_unknown = [
+        b for b, v in crawl["bots"].items()
+        if v["critical"] and v["allowed"] is None
+    ]
+    crit_allowed = all(
+        v["allowed"] is True for v in crawl["bots"].values() if v["critical"]
+    )
+    add("access", "chatgpt_crawlers_allowed", 8 if crit_allowed else 0, 8,
+        f"robots 상태 {crawl['robots_status']}; 막힘: "
+        + (", ".join(crit_blocked) if crit_blocked else "없음")
+        + "; 확인 불가: " + (", ".join(crit_unknown) if crit_unknown else "없음"))
     add("access", "http_ok_and_indexable", 4 if (status == 200 and not page["noindex"]) else 0, 4,
-        f"HTTP {status}, noindex={page['noindex']}")
+        f"HTTP {status}, noindex={page['noindex']}; "
+        "HTTP 200과 noindex 부재만으로 실제 검색 색인 여부를 확인한 것은 아닙니다.")
     ssr = page["text_chars"]
     add("access", "content_without_js", 5 if ssr >= 800 else 2 if ssr >= 200 else 0, 5,
         f"JS 실행 없이 보이는 본문 {ssr}자 (800자 이상 만점)")
+    sitemap_status = (
+        "있음" if crawl["sitemap_in_robots"] else
+        "확인 불가" if crawl["robots_status"] in {"unavailable", "html_response", "not_provided"} else
+        "없음"
+    )
     add("access", "sitemap_in_robots", 3 if crawl["sitemap_in_robots"] else 0, 3,
-        "robots.txt에 Sitemap 선언 " + ("있음" if crawl["sitemap_in_robots"] else "없음"))
+        f"robots.txt에 Sitemap 선언 {sitemap_status}")
 
     # 2. 정체성 명확성 (20) — 결정적 12점 + LLM 판단 8점
     add("identity", "definition_sentence", 6 if page["definition_sentences"] else 0, 6,
@@ -209,7 +307,11 @@ def score(crawl: dict, page: dict, status: int | None) -> dict:
         f"단위가 붙은 수치 {n}개")
     s = page["source_phrases"]
     add("evidence", "attributed_sources", 6 if s >= 3 else 3 if s >= 1 else 0, 6, f"출처·근거 표현 {s}개")
-    add("evidence", "sentence_length", 4 if 20 <= page["avg_sentence_chars"] <= 80 else 2, 4,
+    sentence_count = page["sentence_count"]
+    sentence_points = (
+        4 if 20 <= page["avg_sentence_chars"] <= 80 else 2
+    ) if sentence_count else 0
+    add("evidence", "sentence_length", sentence_points, 4,
         f"평균 문장 길이 {page['avg_sentence_chars']}자 (20~80자 권장)")
 
     # 4. 구조 (15)
@@ -245,10 +347,18 @@ def score(crawl: dict, page: dict, status: int | None) -> dict:
         {"category": "external", "check": "external_mentions", "max": 10,
          "question": "웹검색으로 브랜드의 외부 언급(블로그, 티스토리, velog, 커뮤니티, 뉴스, GitHub)을 확인해 채점"},
     ]
-    return {"items": items, "judgment": judgment}
+    return {"items": items, "judgment": judgment, "score_status": "scored"}
 
 
 def summarise(scored: dict) -> dict:
+    if scored.get("score_status") == "not_scored":
+        return {
+            "by_category": {},
+            "deterministic_points": None,
+            "deterministic_max": 76,
+            "score_status": "not_scored",
+        }
+
     by_cat: dict[str, dict] = {}
     for it in scored["items"]:
         c = by_cat.setdefault(it["category"], {"points": 0, "max": 0})
@@ -259,7 +369,23 @@ def summarise(scored: dict) -> dict:
         c["pending_judgment_max"] = c.get("pending_judgment_max", 0) + j["max"]
     det_points = sum(c["points"] for c in by_cat.values())
     det_max = sum(c["max"] for c in by_cat.values())
-    return {"by_category": by_cat, "deterministic_points": det_points, "deterministic_max": det_max}
+    return {
+        "by_category": by_cat,
+        "deterministic_points": det_points,
+        "deterministic_max": det_max,
+        "score_status": scored.get("score_status", "scored"),
+    }
+
+
+def _write_result(result: dict, output_path: str | None) -> str:
+    out = json.dumps(result, ensure_ascii=False, indent=2)
+    if output_path:
+        import os
+        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(out)
+    print(out)
+    return out
 
 
 def main() -> None:
@@ -271,41 +397,71 @@ def main() -> None:
     args = ap.parse_args()
 
     if args.html_file:
-        status, html = 200, open(args.html_file, encoding="utf-8").read()
+        status, html, headers = 200, open(args.html_file, encoding="utf-8").read(), {}
     else:
-        status, html = fetch(args.url)
+        status, html, headers = fetch(args.url)
         if status is None:
-            print(json.dumps({"error": html}, ensure_ascii=False))
+            crawl = check_crawlers(None, args.url, source="online")
+            scored = score(crawl, None, status)
+            result = {
+                "url": args.url,
+                "checked_at": date.today().isoformat(),
+                "http_status": None,
+                "measurement_status": "failed",
+                "error": html.removeprefix("__ERROR__ "),
+                "score_status": "not_scored",
+                "crawlers": crawl,
+                "page": None,
+                **scored,
+                "summary": summarise(scored),
+            }
+            _write_result(result, args.out)
             sys.exit(2)
 
     if args.robots_file:
         robots = open(args.robots_file, encoding="utf-8").read()
+        robots_status, robots_content_type, robots_error, robots_source = None, None, None, "offline"
     elif args.html_file:
         robots = None
+        robots_status, robots_content_type, robots_error, robots_source = None, None, None, "offline"
     else:
         root = f"{urlparse(args.url).scheme}://{urlparse(args.url).netloc}"
-        r_status, r_text = fetch(urljoin(root, "/robots.txt"))
-        robots = r_text if r_status == 200 else None
+        robots_status, r_text, r_headers = fetch(urljoin(root, "/robots.txt"))
+        robots = r_text if robots_status == 200 else None
+        robots_content_type = next(
+            (v for k, v in r_headers.items() if k.lower() == "content-type"), None
+        )
+        robots_error = (
+            r_text.removeprefix("__ERROR__ ")
+            if robots_status is None else None
+        )
+        robots_source = "online"
 
-    crawl = check_crawlers(robots, args.url)
-    page = analyse_html(html)
+    crawl = check_crawlers(
+        robots,
+        args.url,
+        http_status=robots_status,
+        content_type=robots_content_type,
+        error=robots_error,
+        source=robots_source,
+    )
+    page = analyse_html(html, headers) if status == 200 else None
     scored = score(crawl, page, status)
     result = {
         "url": args.url,
         "checked_at": date.today().isoformat(),
         "http_status": status,
+        "measurement_status": "completed" if status == 200 else "http_error",
+        "error": None if status == 200 else (
+            f"페이지 요청이 HTTP {status}를 반환했습니다. 응답 본문은 채점하지 않았습니다."
+        ),
+        "score_status": scored["score_status"],
         "crawlers": crawl,
         "page": page,
         **scored,
         "summary": summarise(scored),
     }
-    out = json.dumps(result, ensure_ascii=False, indent=2)
-    if args.out:
-        import os
-        os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-        with open(args.out, "w", encoding="utf-8") as f:
-            f.write(out)
-    print(out)
+    _write_result(result, args.out)
 
 
 if __name__ == "__main__":

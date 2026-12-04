@@ -3,3 +3,4 @@ __pycache__/
 runs/
 .env
 .DS_Store
+reports/
